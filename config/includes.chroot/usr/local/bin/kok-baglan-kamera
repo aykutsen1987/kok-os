@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+# Kök Bağlan – telefon kamerasını bilgisayarda pencerede gösterir (OBS/tarayıcı için adres de verir)
+import gi, os, sys, ssl, json, socket, threading, urllib.request
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, GdkPixbuf
+sys.path.insert(0, "/usr/local/lib/kok")
+from kok_baglan import ayar
+
+
+def iste(k):
+    s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(ayar.SOKET)
+    s.sendall((json.dumps(k) + "\n").encode()); v = b""
+    while not v.endswith(b"\n"):
+        b = s.recv(65536)
+        if not b: break
+        v += b
+    return json.loads(v)
+
+
+class Pencere(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Telefon kamerası – Kök Bağlan")
+        self.set_default_size(640, 520)
+        kutu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8); self.add(kutu)
+        self.resim = Gtk.Image(); kutu.pack_start(self.resim, True, True, 0)
+        self.durum = Gtk.Label(wrap=True); kutu.pack_start(self.durum, False, False, 0)
+        self.adres = Gtk.Entry(editable=False); kutu.pack_start(self.adres, False, False, 0)
+        ipucu = Gtk.Label(wrap=True); ipucu.set_markup("<small>OBS/VLC için akış adresi (10 dk geçerli jeton): yukarıdaki kutuya tıklayıp kopyalayın.\nPC'de sertifika uyarısı çıkarsa CA dosyasını güvenilir yapın ya da OBS'de “sertifika doğrulamasını kapat” seçin.</small>")
+        kutu.pack_start(ipucu, False, False, 0)
+        self.bilgi = None; self.mesgul = False; self.ctx = ssl._create_unverified_context()
+        self.yenile_bilgi(); GLib.timeout_add(100, self.cek); GLib.timeout_add(60000, self.yenile_bilgi)
+
+    def yenile_bilgi(self):
+        try:
+            self.bilgi = iste({"komut": "kamera_url"})
+            self.adres.set_text(self.bilgi["mjpg"])
+            if os.path.exists(self.bilgi.get("ca", "")):
+                self.ctx = ssl.create_default_context(cafile=self.bilgi["ca"])
+        except OSError:
+            self.bilgi = None; self.durum.set_text("Kök Bağlan çalışmıyor. Önce açın: kok-baglan ac")
+        return True
+
+    def cek(self):
+        if self.bilgi and not self.mesgul:
+            self.mesgul = True; threading.Thread(target=self._al, daemon=True).start()
+        return True
+
+    def _al(self):
+        try:
+            if not self.bilgi["modul"]:
+                GLib.idle_add(self.durum.set_text, "Kamera aktarımı kapalı. Kök Bağlan penceresinden “Telefon kamerası → bilgisayar”ı açın."); return
+            with urllib.request.urlopen(self.bilgi["url"], timeout=3, context=self.ctx) as r:
+                veri = r.read()
+            y = GdkPixbuf.PixbufLoader.new_with_type("jpeg"); y.write(veri); y.close(); pb = y.get_pixbuf()
+            GLib.idle_add(self.goster, pb)
+        except Exception:
+            GLib.idle_add(self.durum.set_text, "Telefon kamerası kapalı. Telefonda Kök Bağlan sayfasını açıp Kamera'yı başlatın.")
+        finally:
+            self.mesgul = False
+
+    def goster(self, pb):
+        a = self.resim.get_allocation()
+        w, h = max(a.width, 320), max(a.height, 240); oran = min(w / pb.get_width(), h / pb.get_height(), 1.5)
+        self.resim.set_from_pixbuf(pb.scale_simple(int(pb.get_width() * oran), int(pb.get_height() * oran), GdkPixbuf.InterpType.BILINEAR))
+        self.durum.set_text("Canlı")
+
+
+if __name__ == "__main__":
+    p = Pencere(); p.connect("destroy", Gtk.main_quit); p.show_all(); Gtk.main()

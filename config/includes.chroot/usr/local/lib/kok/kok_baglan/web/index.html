@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#1b1f2a">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/ikon.png">
+<link rel="stylesheet" href="/stil.css">
+<title>Kök Bağlan</title>
+</head>
+<body>
+<section id="eslesme" hidden>
+  <img src="/ikon.png" alt="" class="logo">
+  <h1>Kök Bağlan</h1>
+  <p>Bilgisayarınızdaki <b>Kök Bağlan</b> penceresinde görünen 6 haneli kodu girin.</p>
+  <input id="kod" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000">
+  <input id="cihazad" maxlength="40" placeholder="Bu cihazın adı">
+  <button id="eslestirDugme" class="birincil">Eşleştir</button>
+  <p id="eslestirHata" class="hata"></p>
+  <details class="soluk"><summary>Tarayıcı “güvenli değil” uyarısını kalıcı kaldır</summary>
+    <p><a href="/kok-ca.crt">Kök Bağlan sertifikasını indirin</a> ve yükleyin (bir kez).<br>
+    <b>Android:</b> Ayarlar › Güvenlik › Diğer güvenlik ayarları › Sertifika yükle › CA sertifikası.<br>
+    <b>iPhone/iPad:</b> indirince Ayarlar › Profil indirildi › Yükle; sonra Ayarlar › Genel › Hakkında › Sertifika Güven Ayarları › etkinleştir.<br>
+    Sertifika yalnızca <i>.local</i> ve yerel ağ adresleri için geçerlidir.</p></details>
+</section>
+
+<main id="uygulama" hidden>
+  <header>
+    <span id="durumNokta" class="nokta"></span>
+    <strong id="bilgisayarAd">Kök</strong>
+    <span id="durumYazi" class="soluk">bağlanıyor…</span>
+  </header>
+
+  <section id="s-ana" class="sekme">
+    <h2>Hızlı düğmeler</h2>
+    <div class="izgara" id="deckIzgara"></div>
+    <label class="satir"><span>Ses</span><input type="range" id="sesKaydirici" min="0" max="100"></label>
+    <h2>Bilgisayarın sesi</h2>
+    <div id="sesKapali" class="uyari" hidden>Ses aktarımı bilgisayarda kapalı. Kök Bağlan penceresinden <b>Ses aktarımı</b>'nı açın.</div>
+    <div id="sesIcerik" class="satir"><button id="sesDugme" class="birincil">Sesi dinle</button><span id="sesDurum" class="soluk">kapalı</span></div>
+    <h2>Telefon → bilgisayar</h2>
+    <div id="medyaKapali" class="uyari" hidden>Mikrofon/kamera aktarımı bilgisayarda kapalı. Kök Bağlan penceresinden açın.</div>
+    <div id="medyaIcerik">
+      <div class="satir"><button id="mikDugme" class="birincil">Mikrofonu bilgisayara gönder</button><span id="mikDurum" class="soluk">kapalı</span></div>
+      <div class="satir"><select id="kamYon"><option value="environment">Arka kamera</option><option value="user">Ön kamera</option></select>
+        <button id="kamDugme" class="birincil">Kamerayı gönder</button><span id="kamDurum" class="soluk">kapalı</span></div>
+      <video id="kamOnizleme" class="onizleme" muted playsinline hidden></video>
+    </div>
+    <h2>Bilgisayara bildirim gönder</h2>
+    <div class="satir">
+      <input id="bildirimMetin" placeholder="Mesaj yazın…" maxlength="300">
+      <button id="bildirimGonder">Gönder</button>
+    </div>
+    <h2>Bilgisayarın bildirimleri</h2>
+    <label class="satir"><span>Telefonda da bildirim olarak göster</span><input type="checkbox" id="telefonBildirim"></label>
+    <ul id="bildirimListe" class="liste"><li class="soluk">Henüz bildirim yok.</li></ul>
+    <button id="cikisDugme" class="ikincil">Bu cihazın eşleşmesini kaldır</button>
+  </section>
+
+  <section id="s-pano" class="sekme" hidden>
+    <h2>Ortak pano</h2>
+    <p class="soluk">Bilgisayarda kopyaladığınız metin burada görünür. Buraya yazıp bilgisayara gönderebilirsiniz.</p>
+    <textarea id="panoMetin" rows="8" placeholder="Pano metni"></textarea>
+    <div class="satir">
+      <button id="panoGonder" class="birincil">Bilgisayara gönder</button>
+      <button id="panoKopyala">Telefona kopyala</button>
+      <button id="panoOku">Telefondan al</button>
+    </div>
+    <h2>Pano resmi</h2>
+    <p class="soluk">Bilgisayarda kopyaladığınız resim (örn. ekran görüntüsü) burada görünür.</p>
+    <img id="panoResim" alt="Panodaki resim" hidden>
+    <div class="satir"><a id="panoResimIndir" download="pano.png" hidden><button>Telefona kaydet</button></a>
+      <label class="dugme">Resmi bilgisayar panosuna gönder<input type="file" id="resimSec" accept="image/*" hidden></label></div>
+  </section>
+
+  <section id="s-dosya" class="sekme" hidden>
+    <h2>Bilgisayara gönder</h2>
+    <label id="birakAlan" class="birakAlan">Dosya seçin ya da buraya bırakın
+      <input type="file" id="dosyaSec" multiple hidden></label>
+    <ul id="yuklemeListe" class="liste"></ul>
+    <h2>Bilgisayardan al <span class="soluk">(Paylaş klasörü)</span></h2>
+    <ul id="paylasListe" class="liste"></ul>
+    <h2>Gönderdiklerim <span class="soluk">(Gelen klasörü)</span></h2>
+    <ul id="gelenListe" class="liste"></ul>
+  </section>
+
+  <section id="s-kumanda" class="sekme" hidden>
+    <div id="kumandaKapali" class="uyari" hidden>Uzaktan kumanda bilgisayarda kapalı. Kök Bağlan penceresinden <b>Uzaktan kumanda</b>'yı açın.</div>
+    <div id="kumandaIcerik">
+      <div id="pad" class="pad"><span>Dokunmatik yüzey<br><small>1 parmak: fare · dokun: tık · 2 parmak: kaydır / sağ tık · 3 parmak: orta tık · dokun-basılı tut: sürükle</small></span></div>
+      <div class="satir">
+        <button id="klavyeAc" class="birincil">Klavye</button>
+        <button data-tus="Return">Enter</button><button data-tus="BackSpace">⌫</button>
+        <button data-tus="Escape">Esc</button><button data-tus="Tab">Tab</button>
+      </div>
+      <input id="klavyeGirdi" class="gizli" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="izgara kucuk">
+        <button data-tus="Left">←</button><button data-tus="Up">↑</button><button data-tus="Down">↓</button><button data-tus="Right">→</button>
+        <button data-tus="Delete">Del</button><button data-tus="Home">Home</button><button data-tus="End">End</button><button data-tus="Prior">PgUp</button>
+        <button data-tus="Next">PgDn</button><button data-tus="ctrl+c">Ctrl+C</button><button data-tus="ctrl+v">Ctrl+V</button><button data-tus="ctrl+z">Ctrl+Z</button>
+        <button data-tus="alt+Tab">Alt+Tab</button><button data-tus="super+d">Masaüstü</button><button data-tus="F5">F5</button><button data-tus="F11">F11</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="s-ekran" class="sekme" hidden>
+    <div id="ekranKapali" class="uyari" hidden>Ekran paylaşımı bilgisayarda kapalı. Kök Bağlan penceresinden <b>Ekran paylaşımı</b>'nı açın.</div>
+    <div id="ekranIcerik">
+      <div class="satir">
+        <select id="ekranKalite"><option value="40">Düşük</option><option value="55" selected>Orta</option><option value="75">Yüksek</option></select>
+        <select id="ekranHiz"><option value="4">4 kare/sn</option><option value="8" selected>8 kare/sn</option><option value="15">15 kare/sn</option></select>
+        <button id="tamEkran">Tam ekran</button>
+      </div>
+      <img id="ekranResim" alt="Bilgisayar ekranı">
+      <p class="soluk">Dokun: tıkla · basılı tut: sağ tık (Uzaktan kumanda açıksa)</p>
+    </div>
+  </section>
+
+  <section id="s-ikinci" class="sekme" hidden>
+    <h2>İkinci masaüstü</h2>
+    <p class="soluk">Bilgisayarda ayrı bir sanal ekran açılır; uygulamaları buradan başlatıp telefonda dokunarak kullanırsınız. Ana masaüstünün uzantısı değildir.</p>
+    <div id="ikinciKapali" class="uyari" hidden>İkinci masaüstü bilgisayarda kapalı. Kök Bağlan penceresinden <b>İkinci masaüstü</b>'nü açın.</div>
+    <div id="ikinciIcerik">
+      <div class="satir"><select id="ikinciBoyut"><option value="auto">Telefona uydur</option><option value="1280x720">1280×720</option><option value="1920x1080">1920×1080</option><option value="1024x768">1024×768</option></select>
+        <button id="ikinciDugme" class="birincil">Başlat</button><span id="ikinciDurum" class="soluk">kapalı</span></div>
+      <div id="ikinciAraclar" hidden>
+        <div class="satir" id="ikinciUyg"></div>
+        <img id="ikinciResim" alt="İkinci masaüstü">
+        <div class="satir"><input id="ikinciYaz" placeholder="Yazı yazın…" maxlength="500"><button id="ikinciGonder">Yaz</button></div>
+        <div class="satir"><button data-ik="Return">Enter</button><button data-ik="BackSpace">⌫</button><button data-ik="Tab">Tab</button><button data-ik="Escape">Esc</button><button data-ik="alt+F4">Pencereyi kapat</button></div>
+        <p class="soluk">Dokun: tıkla · basılı tut: sağ tık · parmağı sürükle: fareyi taşı</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="s-birak" class="sekme" hidden>
+    <h2>Bırak</h2>
+    <p class="soluk">Not, bağlantı ya da kısa metni cihazlar arasında anında taşıyın.</p>
+    <ul id="birakListe" class="liste sohbet"></ul>
+    <div class="satir"><input id="birakMetin" placeholder="Bir şey yazın…" maxlength="4000"><button id="birakGonder" class="birincil">Gönder</button></div>
+  </section>
+
+  <nav id="sekmeler">
+    <button data-s="ana" class="aktif">Ana</button>
+    <button data-s="pano">Pano</button>
+    <button data-s="dosya">Dosya</button>
+    <button data-s="kumanda">Kumanda</button>
+    <button data-s="ekran">Ekran</button>
+    <button data-s="ikinci">2. Ekran</button>
+    <button data-s="birak">Bırak</button>
+  </nav>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

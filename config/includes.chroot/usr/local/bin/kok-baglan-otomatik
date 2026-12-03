@@ -1,0 +1,3 @@
+#!/bin/sh
+# Oturum açılınca: Kök Bağlan açık olarak ayarlandıysa arka planda başlatır
+exec /usr/local/bin/kok-baglan otomatik

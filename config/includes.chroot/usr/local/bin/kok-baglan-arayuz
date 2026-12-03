@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+# Kök Bağlan – masaüstü penceresi: eşleşme kodu, QR, modüller, eşleşmiş cihazlar
+import gi, os, sys, io, json, socket, subprocess, time
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, GdkPixbuf, Pango
+sys.path.insert(0, "/usr/local/lib/kok")
+from kok_baglan import SURUM, ayar
+
+BIN = "/usr/local/bin/kok-baglan"
+MODUL_BILGI = [
+    ("pano", "Ortak pano", "Metin panosu iki yönlü eşitlenir.", False),
+    ("dosya", "Dosya paylaşımı", "Telefon ↔ bilgisayar dosya gönderme (~/Kök Bağlan).", False),
+    ("bildirim", "Bildirimler", "Bilgisayarın bildirimleri telefonda görünür; telefon bildirim gönderebilir.", False),
+    ("birak", "Bırak", "Not ve bağlantıları cihazlar arasında anında taşır.", False),
+    ("deck", "Hızlı düğmeler", "Ses, parlaklık, medya, kilitle, uyut.", False),
+    ("usb", "USB ile bağlantı (Android)", "Kablo takılınca telefon otomatik bağlanır.", False),
+    ("uzaktan", "Uzaktan kumanda", "Telefon fare ve klavye gibi kullanılır. Eşleşmiş cihaz bilgisayarı yönetebilir.", True),
+    ("ekran", "Ekran paylaşımı", "Eşleşmiş cihazlar ekranınızı görebilir (izlenirken bildirim çıkar).", True),
+    ("mikrofon", "Telefon mikrofonu → bilgisayar", "Telefonun mikrofonu bilgisayarda “Kök-Telefon-Mikrofonu” adlı mikrofon olur.", True),
+    ("kamera", "Telefon kamerası → bilgisayar", "Telefonun kamerası bilgisayarda pencerede/OBS'de görünür.", True),
+    ("ikinci", "İkinci masaüstü", "Telefon/tablet, bilgisayarda açılan ayrı bir sanal ekranı (uygulamalarıyla) kullanır.", True),
+    ("gecis", "Bilgisayar geçişi (fare/klavye)", "Ekran kenarından başka bir Kök OS bilgisayarına geçer; karşıda Uzaktan kumanda açık olmalı. Çıkış: Ctrl+Alt+Esc.", True),
+    ("ses", "Ses aktarımı", "Bilgisayarın sesi telefonda çalınır (yalnızca hoparlör çıkışı).", True),
+]
+
+
+def iste(k, bekle=2):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(bekle)
+    s.connect(ayar.SOKET)
+    s.sendall((json.dumps(k) + "\n").encode())
+    veri = b""
+    while not veri.endswith(b"\n"):
+        b = s.recv(65536)
+        if not b:
+            break
+        veri += b
+    s.close()
+    return json.loads(veri)
+
+
+def qr_pixbuf(metin, boyut=190):
+    try:
+        import qrcode
+        from PIL import Image
+        q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        q.add_data(metin); q.make(fit=True)
+        m = q.get_matrix(); n = len(m)
+        im = Image.new("RGB", (n, n), "white")
+        im.putdata([(0, 0, 0) if x else (255, 255, 255) for r in m for x in r])
+        im = im.resize((boyut, boyut), Image.NEAREST)
+        b = io.BytesIO(); im.save(b, "PNG")
+        y = GdkPixbuf.PixbufLoader.new_with_type("png"); y.write(b.getvalue()); y.close()
+        return y.get_pixbuf()
+    except Exception:
+        return None
+
+
+class Pencere(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Kök Bağlan")
+        self.set_default_size(470, 700)
+        self.set_icon_name("network-wireless")
+        self.guncelleniyor = False
+        self.son_qr = None
+        ana = Gtk.ScrolledWindow(); self.add(ana)
+        self.kutu = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        ana.add(self.kutu)
+
+        ust = Gtk.Box(spacing=10)
+        b = Gtk.Label(xalign=0); b.set_markup("<span size='x-large' weight='bold'>Kök Bağlan</span>\n<span size='small'>Telefonunuz ve bilgisayarlarınız tek masa gibi (%s)</span>" % SURUM)
+        ust.pack_start(b, True, True, 0)
+        self.acma = Gtk.Switch(valign=Gtk.Align.CENTER); self.acma.connect("state-set", self.ac_kapat)
+        ust.pack_end(self.acma, False, False, 0)
+        self.kutu.pack_start(ust, False, False, 0)
+
+        self.durum = Gtk.Label(xalign=0, wrap=True); self.kutu.pack_start(self.durum, False, False, 0)
+
+        self.eslesme = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.kod = Gtk.Label(); self.eslesme.pack_start(self.kod, False, False, 0)
+        satir = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.kalan = Gtk.Label(); satir.pack_start(self.kalan, False, False, 0)
+        yk = Gtk.Button(label="Yeni kod"); yk.connect("clicked", lambda *_: self.gonder({"komut": "yeni_kod"})); satir.pack_start(yk, False, False, 0)
+        self.eslesme.pack_start(satir, False, False, 0)
+        self.qr = Gtk.Image(); self.eslesme.pack_start(self.qr, False, False, 0)
+        self.adres = Gtk.Label(selectable=True, wrap=True, justify=Gtk.Justification.CENTER)
+        self.eslesme.pack_start(self.adres, False, False, 0)
+        ipucu = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        ipucu.set_markup("<small>Telefonla QR kodu okutun ya da tarayıcıya adresi yazın, sonra kodu girin.\nTarayıcı uyarı verirse <b>Gelişmiş › Devam et</b> deyin ya da eşleşme sayfasından\nsertifikayı bir kez yükleyin (bu bilgisayarda üretilir, internet kullanılmaz).</small>")
+        self.eslesme.pack_start(ipucu, False, False, 0)
+        self.parmak = Gtk.Label(xalign=0.5); self.eslesme.pack_start(self.parmak, False, False, 0)
+        self.kutu.pack_start(self.eslesme, False, False, 0)
+
+        self.kutu.pack_start(Gtk.Separator(), False, False, 4)
+        h = Gtk.Label(xalign=0); h.set_markup("<b>Özellikler</b>"); self.kutu.pack_start(h, False, False, 0)
+        self.sw = {}
+        for ad, baslik, aciklama, hassas in MODUL_BILGI:
+            satir = Gtk.Box(spacing=10)
+            l = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+            l.set_markup("<b>%s</b>%s\n<small>%s</small>" % (baslik, "  ⚠" if hassas else "", aciklama))
+            satir.pack_start(l, True, True, 0)
+            s = Gtk.Switch(valign=Gtk.Align.CENTER); s.connect("state-set", self.modul_degis, ad)
+            satir.pack_end(s, False, False, 0); self.sw[ad] = s
+            self.kutu.pack_start(satir, False, False, 2)
+        self.kutu.pack_start(Gtk.Separator(), False, False, 4)
+
+        h = Gtk.Label(xalign=0); h.set_markup("<b>Eşleşmiş bilgisayarlar (fare/klavye geçişi)</b>"); self.kutu.pack_start(h, False, False, 0)
+        self.pc_liste = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.kutu.pack_start(self.pc_liste, False, False, 0)
+        self.son_pc = None
+        eb = Gtk.Button(label="Bilgisayar ekle…"); eb.connect("clicked", self.pc_ekle); self.kutu.pack_start(eb, False, False, 0)
+        self.kutu.pack_start(Gtk.Separator(), False, False, 4)
+
+        h = Gtk.Label(xalign=0); h.set_markup("<b>Eşleşmiş cihazlar (telefon/tarayıcı)</b>"); self.kutu.pack_start(h, False, False, 0)
+        self.liste = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); self.kutu.pack_start(self.liste, False, False, 0)
+        self.son_cihazlar = None
+
+        alt = Gtk.Box(spacing=8, homogeneous=True)
+        for yazi, fn in (("Gelen klasörü", lambda *_: subprocess.Popen(["xdg-open", ayar.GELEN])),
+                         ("Paylaş klasörü", lambda *_: subprocess.Popen(["xdg-open", ayar.PAYLAS])),
+                         ("USB ile bağlan", self.usb),
+                         ("Telefon kamerası", lambda *_: subprocess.Popen([BIN, "kamera"]))):
+            d = Gtk.Button(label=yazi); d.connect("clicked", fn); alt.pack_start(d, True, True, 0)
+        self.kutu.pack_start(alt, False, False, 6)
+        rp = Gtk.Button(label="Hata raporu oluştur (Adım 1-2-3-4-5-6)"); rp.connect("clicked", self.rapor)
+        self.kutu.pack_start(rp, False, False, 0)
+        self.hata_et = Gtk.Label(xalign=0, wrap=True); self.kutu.pack_start(self.hata_et, False, False, 0)
+        acil = Gtk.Button(label="Acil durum: tüm eşleşmeleri kaldır"); acil.connect("clicked", self.hepsini_sil)
+        self.kutu.pack_start(acil, False, False, 0)
+
+        self.yenile(); GLib.timeout_add(2000, self.yenile)
+
+    # ── olaylar ──
+    def gonder(self, k):
+        try:
+            return iste(k)
+        except OSError:
+            return None
+
+    def ac_kapat(self, sw, durum):
+        if self.guncelleniyor:
+            return False
+        subprocess.Popen([BIN, "ac" if durum else "kapat"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        GLib.timeout_add(1500, self.yenile)
+        return False
+
+    def modul_degis(self, sw, durum, ad):
+        if self.guncelleniyor:
+            return False
+        if durum and ad in ("uzaktan", "ekran", "ses", "mikrofon", "kamera", "ikinci", "gecis"):
+            m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.YES_NO,
+                                  text="%s açılsın mı?" % {"uzaktan": "Uzaktan kumanda", "ekran": "Ekran paylaşımı", "ses": "Ses aktarımı", "mikrofon": "Telefon mikrofonu", "kamera": "Telefon kamerası", "ikinci": "İkinci masaüstü", "gecis": "Bilgisayar geçişi"}[ad])
+            m.format_secondary_text("Eşleşmiş cihazlar bilgisayarınızı %s. Yalnızca kendi cihazlarınızı eşleştirdiyseniz açın."
+                                    % {"uzaktan": "fare ve klavyeyle yönetebilir", "ekran": "görüntüleyebilir", "ses": "dinleyebilir", "mikrofon": "bu bilgisayarın mikrofonuna ses verebilir (telefon sahibi söyler)", "kamera": "bu bilgisayara görüntü gönderebilir", "ikinci": "bu bilgisayarda ayrı bir sanal ekranda uygulama çalıştırabilir", "gecis": "eşleşmiş bilgisayarın fare ve klavyesini bu bilgisayardan kullanmanıza izin verir (siz karşıyı yönetirsiniz)"}[ad])
+            c = m.run(); m.destroy()
+            if c != Gtk.ResponseType.YES:
+                self.guncelleniyor = True; sw.set_active(False); self.guncelleniyor = False
+                return True
+        self.gonder({"komut": "modul", "ad": ad, "deger": bool(durum)})
+        return False
+
+    def usb(self, *_):
+        r = subprocess.run([BIN, "usb"], capture_output=True, text=True)
+        m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text="USB bağlantısı")
+        m.format_secondary_text((r.stdout + r.stderr).strip() or "Tamam.")
+        m.run(); m.destroy()
+
+    def rapor(self, *_):
+        r = subprocess.run([BIN, "rapor"], capture_output=True, text=True)
+        satirlar = r.stdout.strip().splitlines()
+        yol = satirlar[0] if satirlar else ""
+        m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.NONE, text="Hata raporu hazır")
+        m.format_secondary_text("%s\n\n%s\n\nRaporda eşleşme kodu, jeton, pano içeriği ya da dosya adı yoktur. Sorunu geliştiriciye gönderirken bu dosyayı ekleyin." % (yol, "\n".join(satirlar[1:])))
+        m.add_button("Klasörü aç", 1); m.add_button("Kapat", 2)
+        if m.run() == 1:
+            subprocess.Popen(["xdg-open", os.path.dirname(yol)])
+        m.destroy()
+
+    def hepsini_sil(self, *_):
+        m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO,
+                              text="Tüm cihazların eşleşmesi kaldırılsın mı?")
+        c = m.run(); m.destroy()
+        if c == Gtk.ResponseType.YES:
+            self.gonder({"komut": "hepsini_sil"}); self.yenile()
+
+    def pc_ekle(self, *_):
+        dlg = Gtk.Dialog(title="Bilgisayar ekle", transient_for=self, modal=True)
+        dlg.add_button("İptal", Gtk.ResponseType.CANCEL); dlg.add_button("Devam", Gtk.ResponseType.OK)
+        kutu = dlg.get_content_area(); kutu.set_spacing(6); kutu.set_border_width(12)
+        kutu.pack_start(Gtk.Label(label="Karşı bilgisayarda Kök Bağlan'ı açın; orada yazan adres ve kodu girin.\nKarşıda Uzaktan kumanda açık olmalı.", xalign=0), False, False, 0)
+        adres = Gtk.Entry(placeholder_text="Adres (örn. 192.168.1.20 ya da kok-ab12.local)"); kod = Gtk.Entry(placeholder_text="6 haneli kod", max_length=6)
+        kenar = Gtk.ComboBoxText()
+        for k, a in (("sag", "Karşı bilgisayar bu bilgisayarın SAĞINDA"), ("sol", "SOLUNDA"), ("ust", "ÜSTÜNDE"), ("alt", "ALTINDA")):
+            kenar.append(k, a)
+        kenar.set_active(0)
+        for w_ in (adres, kod, kenar):
+            kutu.pack_start(w_, False, False, 0)
+        dlg.show_all()
+        if dlg.run() != Gtk.ResponseType.OK:
+            dlg.destroy(); return
+        a_, k_, e_ = adres.get_text().strip(), kod.get_text().strip(), kenar.get_active_id(); dlg.destroy()
+        r = subprocess.run([BIN, "esle-parmak", a_], capture_output=True, text=True)
+        if r.returncode != 0:
+            return self.mesaj_goster("Bağlanılamadı", (r.stdout + r.stderr).strip())
+        fp = r.stdout.strip()
+        m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO, text="Parmak izi aynı mı?")
+        m.format_secondary_text("Karşı bilgisayardaki Kök Bağlan penceresinde “CA parmak izi” satırı şu olmalı:\n\n%s\n\nFarklıysa EVET demeyin (ağda araya biri girmiş olabilir)." % fp)
+        c = m.run(); m.destroy()
+        if c != Gtk.ResponseType.YES:
+            return
+        r = subprocess.run([BIN, "esle", a_, k_, "--kenar", e_, "--parmak", fp], capture_output=True, text=True)
+        self.mesaj_goster("Eşleşme", (r.stdout + r.stderr).strip()); self.yenile()
+
+    def mesaj_goster(self, baslik, metin):
+        m = Gtk.MessageDialog(transient_for=self, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text=baslik)
+        m.format_secondary_text(metin); m.run(); m.destroy()
+
+    def pc_sil(self, _b, eid):
+        subprocess.run([BIN, "esle-sil", eid], capture_output=True); self.yenile()
+
+    def sil(self, _b, cid):
+        self.gonder({"komut": "cihaz_sil", "id": cid}); self.yenile()
+
+    # ── yenileme ──
+    def yenile(self):
+        d = self.gonder({"komut": "durum"})
+        self.guncelleniyor = True
+        try:
+            self.acma.set_active(bool(d))
+            self.eslesme.set_visible(bool(d))
+            for ad, s in self.sw.items():
+                s.set_sensitive(bool(d))
+                s.set_active(bool(d and d["moduller"].get(ad)))
+            if not d:
+                self.durum.set_markup("<span foreground='#e67e22'>Kapalı.</span> Açmak için sağ üstteki anahtarı kullanın.")
+                self.temizle_liste(); return True
+            bagli = ", ".join(d["bagli"]) or "şu an bağlı cihaz yok"
+            self.durum.set_markup("<span foreground='#2ecc71'>● Çalışıyor</span> – %s" % GLib.markup_escape_text(bagli))
+            self.kod.set_markup("<span size='xx-large' weight='bold' font_family='monospace'>%s %s</span>" % (d["kod"][:3], d["kod"][3:]))
+            self.kalan.set_text("%d dk %02d sn geçerli" % divmod(d["kod_kalan"], 60))
+            ipli = [a for a in d["adresler"] if ".local" not in a]   # QR için IP adresi (her telefonda çözülür)
+            ana = (ipli or d["adresler"])[0]
+            self.adres.set_markup("<b>%s</b>" % "\n".join(GLib.markup_escape_text(a) for a in d["adresler"]))
+            if self.son_qr != ana:
+                pb = qr_pixbuf(ana)
+                if pb:
+                    self.qr.set_from_pixbuf(pb)
+                self.son_qr = ana
+            self.parmak.set_markup("<small>CA parmak izi: %s</small>" % d["parmak"])
+            try:
+                from kok_baglan import hata
+                c = hata.adim_sayilari(24)
+                self.hata_et.set_markup("<small>Son 24 saatte kayıtlı hata – Adım 1: %d · 2: %d · 3: %d · 4: %d · 5: %d · 6: %d</small>" % (c[1], c[2], c[3], c[4], c[5], c[6]))
+            except Exception:
+                pass
+            if d.get("gecis") != self.son_pc:
+                self.son_pc = d.get("gecis")
+                for c_ in self.pc_liste.get_children():
+                    self.pc_liste.remove(c_)
+                for e_ in d.get("gecis", []):
+                    r_ = Gtk.Box(spacing=8)
+                    l_ = Gtk.Label(xalign=0); l_.set_markup("<b>%s</b>  <small>%s · %s · %s%s</small>" % (GLib.markup_escape_text(e_["ad"]), e_["adres"], {"sag": "sağda", "sol": "solda", "ust": "üstte", "alt": "altta"}[e_["kenar"]], GLib.markup_escape_text(e_["durum"]), " · ● fare orada" if e_["aktif"] else ""))
+                    r_.pack_start(l_, True, True, 0)
+                    b_ = Gtk.Button(label="Kaldır"); b_.connect("clicked", self.pc_sil, e_["id"]); r_.pack_end(b_, False, False, 0)
+                    self.pc_liste.pack_start(r_, False, False, 0)
+                if not d.get("gecis"):
+                    self.pc_liste.pack_start(Gtk.Label(label="Henüz eşleşmiş bilgisayar yok.", xalign=0), False, False, 0)
+                self.pc_liste.show_all()
+            if d["cihazlar"] != self.son_cihazlar:
+                self.son_cihazlar = d["cihazlar"]; self.temizle_liste()
+                for c in d["cihazlar"]:
+                    r = Gtk.Box(spacing=8)
+                    l = Gtk.Label(xalign=0); l.set_markup("<b>%s</b>  <small>%s · son: %s</small>" % (GLib.markup_escape_text(c["ad"]), c["ip"], time.strftime("%d.%m %H:%M", time.localtime(c["son"]))))
+                    r.pack_start(l, True, True, 0)
+                    b = Gtk.Button(label="Kaldır"); b.connect("clicked", self.sil, c["id"]); r.pack_end(b, False, False, 0)
+                    self.liste.pack_start(r, False, False, 0)
+                if not d["cihazlar"]:
+                    self.liste.pack_start(Gtk.Label(label="Henüz eşleşmiş cihaz yok.", xalign=0), False, False, 0)
+                self.liste.show_all()
+        finally:
+            self.guncelleniyor = False
+        return True
+
+    def temizle_liste(self):
+        for c in self.liste.get_children():
+            self.liste.remove(c)
+        self.son_cihazlar = None
+
+
+if __name__ == "__main__":
+    p = Pencere(); p.connect("destroy", Gtk.main_quit); p.show_all(); Gtk.main()

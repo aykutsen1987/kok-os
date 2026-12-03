@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# Kök Bağlan – komut satırı: hizmeti başlatır/durdurur, eşleşme kodunu gösterir, USB'yi kurar
+import sys, os, json, socket, subprocess, time
+sys.path.insert(0, "/usr/local/lib/kok")
+from kok_baglan import SURUM, ayar
+
+YARDIM = """Kök Bağlan %s
+  kok-baglan ac             hizmeti açar (her oturumda kendiliğinden başlar)
+  kok-baglan kapat          hizmeti kapatır
+  kok-baglan durum          adresleri, kodu ve modülleri gösterir
+  kok-baglan kod            yeni eşleşme kodu üretir
+  kok-baglan modul AD ac|kapat   (pano dosya bildirim birak deck uzaktan ekran usb ses mikrofon kamera ikinci gecis)
+  kok-baglan cihazlar       eşleşmiş cihazları listeler
+  kok-baglan unut ID|hepsi  cihaz eşleşmesini kaldırır
+  kok-baglan gonder DOSYA   dosyayı telefonun görebileceği Paylaş klasörüne koyar
+  kok-baglan birak "metin"  telefona not/bağlantı gönderir
+  kok-baglan usb            Android telefonu USB ile bağlar ve tarayıcıda açar
+  kok-baglan test           Adım 1-2-3-4-5-6 kendi kendine sınama (--adim N ile tek adım) (HATA varsa çıkış kodu 1)
+  kok-baglan rapor          hata raporu yazar (~/Kök Bağlan/Raporlar); Adım 1, 2, 3, 4, 5, 6 ayrı bölümlerdir
+  kok-baglan hatalar [N]    son hata kayıtlarını Adım 1-6'ya göre gruplayarak gösterir (N: tek adım)
+  kok-baglan esle ADRES[:PORT] KOD [--kenar sag|sol|ust|alt] [--ad AD] [--parmak XX:..|--evet]
+                            başka bir Kök OS bilgisayarıyla fare/klavye geçişi için eşleşir (Adım 6)
+  kok-baglan esler          eşleşmiş bilgisayarları ve bağlantı durumunu gösterir
+  kok-baglan esle-sil ID    bilgisayar eşleşmesini kaldırır
+  kok-baglan esle-parmak ADRES   karşı bilgisayarın CA parmak izini gösterir (iki ekranda karşılaştırın)
+  kok-baglan bul            ağdaki Kök Bağlan bilgisayarlarını arar
+  kok-baglan geri           fare geçişteyse yerel bilgisayara döner
+  kok-baglan kamera         telefon kamerasının görüntüsünü bilgisayarda pencerede açar
+  kok-baglan baslat         ön planda çalıştırır; çökerse kendini yeniden başlatır (en çok 6 kez)
+  kok-baglan tek            denetçisiz çalıştırır (hata ayıklama)
+""" % SURUM
+
+
+def iste(k, bekle=3):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(bekle)
+    s.connect(ayar.SOKET)
+    s.sendall((json.dumps(k) + "\n").encode())
+    veri = b""
+    while not veri.endswith(b"\n"):
+        b = s.recv(65536)
+        if not b:
+            break
+        veri += b
+    return json.loads(veri)
+
+
+def calisiyor():
+    try:
+        iste({"komut": "durum"}); return True
+    except OSError:
+        return False
+
+
+def arka_planda_baslat():
+    if calisiyor():
+        return True
+    log = open(os.path.join(ayar.DURUM, "kok-baglan.log"), "a")
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "baslat"], stdout=log, stderr=log,
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(40):
+        time.sleep(0.25)
+        if calisiyor():
+            return True
+    return False
+
+
+def denetci():
+    """Hizmeti çalıştırır; beklenmedik şekilde çökerse hatayı kaydeder ve yeniden başlatır."""
+    import fcntl
+    from kok_baglan import hata
+    kilit = open(os.path.join(ayar.DURUM, "baglan.kilit"), "w")
+    try:
+        fcntl.flock(kilit, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("Kök Bağlan zaten çalışıyor."); return 0
+    deneme = 0
+    while deneme < 6:
+        t0 = time.time()
+        rc = subprocess.call([sys.executable, os.path.abspath(__file__), "tek"])
+        if rc == 0:
+            return 0
+        if time.time() - t0 > 300:
+            deneme = 0            # uzun süre çalıştıysa sayacı sıfırla
+        deneme += 1
+        hata.kaydet("cekirdek", "hizmet beklenmedik şekilde sona erdi (çıkış kodu %s); yeniden başlatılıyor (%d/6)" % (rc, deneme))
+        time.sleep(min(3 * deneme, 15))
+    hata.kaydet("cekirdek", "hizmet 6 kez üst üste çöktü; yeniden başlatma durduruldu. Hata raporu oluşturun: kok-baglan rapor")
+    return 1
+
+
+def yazdir_durum(d):
+    print("Kök Bağlan %s  –  %s" % (d["surum"], d["ad"]))
+    print("Adresler :", "  ".join(d["adresler"]))
+    print("Kod      : %s  (%d sn geçerli)" % (d["kod"], d["kod_kalan"]))
+    print("Parmak izi:", d["parmak"])
+    print("Modüller :", "  ".join(("✔ " if v else "✘ ") + k for k, v in d["moduller"].items()))
+    print("Bağlı    :", ", ".join(d["bagli"]) or "-")
+
+
+def main(a):
+    k = a[0] if a else "yardim"
+    if k == "esle-parmak" and len(a) == 2:
+        from kok_baglan import gecis
+        try:
+            adres, port, pem, fp = gecis.ca_getir(a[1])
+        except Exception as e:
+            print("Hata:", e); return 1
+        print(fp); return 0
+    if k == "esle" and len(a) >= 3:
+        from kok_baglan import gecis
+        bayrak = lambda ad, vars=None: (a[a.index(ad) + 1] if ad in a and a.index(ad) + 1 < len(a) else vars)
+        adres, kod = a[1], a[2]
+        try:
+            adr, port, pem, fp = gecis.ca_getir(adres)
+            print("Karşı bilgisayarın CA parmak izi:", fp)
+            onay = bayrak("--parmak")
+            if "--evet" not in a and not onay:
+                if input("Karşı bilgisayardaki Kök Bağlan penceresinde yazan parmak izi aynı mı? (e/h) ").strip().lower() not in ("e", "evet"):
+                    print("İptal edildi."); return 1
+            eid, fp = gecis.esle(adres, kod, bayrak("--kenar", "sag"), bayrak("--ad"), onay)
+        except Exception as e:
+            print("Eşleşme başarısız:", e); return 1
+        print("Eşleşti (id: %s). Bu bilgisayarın %s ekran kenarına gelince fare karşıya geçer." % (eid, gecis.KENAR_AD[bayrak("--kenar", "sag")]))
+        print("Gerekenler: bu bilgisayarda  kok-baglan modul gecis ac ; karşıda Uzaktan kumanda açık olmalı.")
+        if calisiyor():
+            iste({"komut": "esler_yenile"})
+        return 0
+    if k == "esle-sil" and len(a) == 2:
+        from kok_baglan import gecis
+        print("Kaldırıldı." if gecis.esle_sil(a[1]) else "Böyle bir eşleşme yok.")
+        if calisiyor():
+            iste({"komut": "esler_yenile"})
+        return 0
+    if k == "bul":
+        try:
+            from zeroconf import Zeroconf, ServiceBrowser
+        except Exception:
+            print("python3-zeroconf yok."); return 1
+        bulunan = {}
+
+        class Dinle:
+            def add_service(self, zc, tip, ad):
+                bi = zc.get_service_info(tip, ad, 2000)
+                if bi:
+                    for ip in bi.parsed_addresses():
+                        bulunan[ad] = "%s:%d" % (ip, bi.port)
+            update_service = remove_service = lambda self, *x: None
+        zc = Zeroconf(); ServiceBrowser(zc, "_kokbaglan._tcp.local.", Dinle()); time.sleep(3.5); zc.close()
+        for ad, adr in bulunan.items():
+            print("%-40s %s" % (ad.split("._kokbaglan")[0], adr))
+        if not bulunan:
+            print("Ağda başka Kök Bağlan bilgisayarı bulunamadı (güvenlik duvarı ya da mDNS engeli olabilir).")
+        return 0
+    if k in ("esler", "geri") and not calisiyor():
+        from kok_baglan import gecis
+        if k == "esler":
+            for e in gecis.esler().values():
+                print("%s  %s:%d  kenar: %s  (hizmet kapalı)" % (e["id"], e["adres"], e["port"], e["kenar"]))
+            return 0
+    if k == "esler":
+        for e in iste({"komut": "durum"}).get("gecis", []):
+            print("%s  %s  kenar: %-3s  durum: %s%s" % (e["id"], e["adres"], e["kenar"], e["durum"], "  [FARE BURADA]" if e["aktif"] else ""))
+        return 0
+    if k == "geri":
+        iste({"komut": "gecis_geri"}); print("Tamam."); return 0
+    if k == "kamera":
+        os.execv("/usr/local/bin/kok-baglan-kamera", ["kok-baglan-kamera"])
+    if k == "tek":
+        from kok_baglan import sunucu
+        return sunucu.calistir()
+    if k == "baslat":
+        return denetci()
+    if k == "test":
+        from kok_baglan import tani
+        r = tani.kontroller()
+        if len(a) > 2 and a[1] == "--adim":
+            r = [x for x in r if str(x["adim"]) == a[2]]
+        if len(a) > 1 and a[1] == "--saglik":   # kok-saglik için makine okunur çıktı
+            for x in r:
+                print("\t".join((x["durum"], str(x["adim"]), x["ad"], x["mesaj"], x["oneri"])))
+            return 0
+        print(tani.metin(r)); return 1 if any(x["durum"] == "HATA" for x in r) else 0
+    if k == "rapor":
+        from kok_baglan import tani
+        if len(a) > 1 and a[1] == "--metin":
+            print(tani.metin()); return 0
+        yol, o = tani.rapor_yaz()
+        print(yol)
+        for i in (1, 2, 3, 4, 5, 6):
+            print("Adım %d: tamam %d, uyarı %d, hata %d" % (i, *o[i]))
+        return 0
+    if k == "hatalar":
+        from kok_baglan import hata
+        kayit = hata.son(200)
+        for i in (1, 2, 3, 4, 5, 6):
+            if len(a) > 1 and a[1] != str(i):
+                continue
+            grup = [x for x in kayit if x["adim"] == i][-15:]
+            print("── %s  (%d kayıt) ──" % (hata.ADIM_AD[i], len(grup)))
+            for x in grup:
+                print("  %s  [%s] %s  %s" % (time.strftime("%d.%m %H:%M:%S", time.localtime(x["z"])), x["modul"], x["seviye"], x["mesaj"]))
+        return 0
+    if k == "otomatik":
+        if ayar.Ayar().v["acik"]:
+            arka_planda_baslat()
+        return 0
+    if k == "ac":
+        c = ayar.Ayar(); c.ayarla("acik", True)
+        if not arka_planda_baslat():
+            print("Başlatılamadı. Günlük:", os.path.join(ayar.DURUM, "kok-baglan.log")); return 1
+        yazdir_durum(iste({"komut": "durum"})); return 0
+    if k == "kapat":
+        ayar.Ayar().ayarla("acik", False)
+        if calisiyor():
+            iste({"komut": "durdur"})
+        print("Kapatıldı."); return 0
+    if k in ("yardim", "-h", "--help"):
+        print(YARDIM); return 0
+    if k == "usb":
+        sys.path.insert(0, "/usr/local/lib/kok")
+        from kok_baglan import moduller as M
+        if not M.var("adb"):
+            print("adb yok. Kurmak için: sudo apt install adb"); return 1
+        port = ayar.Ayar().v["port"]
+        cihazlar = M.adb_cihazlari()
+        if not cihazlar:
+            print("Telefon bulunamadı. USB kablosunu takın ve telefonda Geliştirici seçenekleri > USB hata ayıklama'yı açın."); return 1
+        for seri, durum in cihazlar.items():
+            if durum != "device":
+                print(seri, ": telefondaki “USB hata ayıklamaya izin ver” sorusunu onaylayın (%s)" % durum); continue
+            ok = M.usb_baglan(seri, port)
+            print(seri, ": USB tüneli", "kuruldu" if ok else "kurulamadı")
+            if ok:
+                M.usb_ac(seri, port)
+        if not calisiyor():
+            print("Not: hizmet kapalı, önce: kok-baglan ac")
+        return 0
+    if not calisiyor():
+        print("Kök Bağlan çalışmıyor. Açmak için: kok-baglan ac"); return 1
+    if k == "durum":
+        yazdir_durum(iste({"komut": "durum"}))
+    elif k == "kod":
+        print(iste({"komut": "yeni_kod"})["kod"])
+    elif k == "modul" and len(a) == 3:
+        yazdir_durum(iste({"komut": "modul", "ad": a[1], "deger": a[2] in ("ac", "on", "1", "evet")}))
+    elif k == "cihazlar":
+        for c in iste({"komut": "durum"})["cihazlar"]:
+            print("%s  %s  (son: %s)" % (c["id"], c["ad"], time.strftime("%F %T", time.localtime(c["son"]))))
+    elif k == "unut" and len(a) == 2:
+        iste({"komut": "hepsini_sil"} if a[1] == "hepsi" else {"komut": "cihaz_sil", "id": a[1]}); print("Tamam.")
+    elif k == "gonder" and len(a) >= 2:
+        for f in a[1:]:
+            print(iste({"komut": "gonder", "yol": os.path.abspath(f)}))
+    elif k == "birak" and len(a) >= 2:
+        iste({"komut": "birak", "v": " ".join(a[1:])}); print("Gönderildi.")
+    else:
+        print(YARDIM); return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

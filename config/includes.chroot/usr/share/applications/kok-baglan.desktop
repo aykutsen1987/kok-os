@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kök Bağlan
+Name[tr]=Kök Bağlan
+Name[en]=Kök Connect
+Comment=Telefon ve bilgisayarlarınızı tek masa gibi kullanın: pano, dosya, bildirim, uzaktan kumanda, ekran, USB
+Comment[en]=Use your phone and computers like one desk: clipboard, files, notifications, remote, screen, USB
+Exec=/usr/local/bin/kok-baglan-arayuz
+Icon=network-wireless
+Terminal=false
+Categories=Network;Utility;
+Keywords=telefon;pano;dosya;bağlan;uzaktan;usb;android;iphone;

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kök Bağlan
+Comment=Telefon ve bilgisayar köprüsü (yalnızca açık olarak ayarlandıysa başlar)
+Exec=/usr/local/bin/kok-baglan-otomatik
+Icon=network-wireless
+Terminal=false
+X-GNOME-Autostart-Delay=5
+NoDisplay=true

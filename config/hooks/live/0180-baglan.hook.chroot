@@ -1,0 +1,25 @@
+#!/bin/sh
+KOK_ADIM="A16"; KOK_MOD="baglan"
+echo "[KOK:$KOK_ADIM:$KOK_MOD] BASLADI"
+trap 'k=$?; if [ $k -ne 0 ]; then echo "[KOK-HATA:$KOK_ADIM:$KOK_MOD] kod=$k"; else echo "[KOK:$KOK_ADIM:$KOK_MOD] TAMAM"; fi' EXIT
+chmod +x /usr/local/bin/kok-baglan /usr/local/bin/kok-baglan-arayuz /usr/local/bin/kok-baglan-otomatik /usr/local/bin/kok-baglan-kamera 2>/dev/null
+# Kod geçerli mi? (derleme sırasında hata varsa burada görünür)
+python3 - <<'PY' && echo "[KOK:A16:baglan] python modulleri gecerli (adim 1-2-3-4-5: hata.py, tani.py, yakala.py dahil)" || echo "[KOK-UYARI:A16:baglan] python modulu hatali"
+import ast, glob
+for f in glob.glob("/usr/local/lib/kok/kok_baglan/*.py") + ["/usr/local/bin/kok-baglan", "/usr/local/bin/kok-baglan-arayuz", "/usr/local/bin/kok-baglan-kamera"]:
+    ast.parse(open(f, encoding="utf-8").read(), f)
+PY
+for b in openssl xdotool xclip adb dbus-monitor parec pactl pacat Xvfb xauth; do
+  command -v "$b" >/dev/null 2>&1 && echo "[KOK:A16:baglan] $b var" || echo "[KOK-UYARI:A16:baglan] $b YOK (ilgili ozellik calismaz)"
+done
+python3 -c "import zeroconf" 2>/dev/null && echo "[KOK:A16:baglan] zeroconf var (kok-XXXX.local)" || echo "[KOK-UYARI:A16:baglan] python3-zeroconf YOK (kok-XXXX.local yayinlanmaz, IP kullanilir)"
+python3 -c "import qrcode, PIL" 2>/dev/null && echo "[KOK:A16:baglan] qrcode var" || echo "[KOK-UYARI:A16:baglan] python3-qrcode YOK (QR gosterilmez)"
+[ -f /etc/xdg/autostart/kok-baglan.desktop ] && echo "[KOK:A16:baglan] otomatik baslatma kaydi var" || echo "[KOK-UYARI:A16:baglan] otomatik baslatma kaydi YOK"
+openssl req -help 2>&1 | grep -q addext && echo "[KOK:A16:baglan] openssl -addext destekli (yerel CA)" || echo "[KOK-UYARI:A16:baglan] openssl eski, CA olusturulamayabilir"
+[ -f /usr/local/lib/kok/kok_baglan/web/sw.js ] && echo "[KOK:A16:baglan] servis calisani (PWA) var" || echo "[KOK-UYARI:A16:baglan] sw.js YOK"
+[ -f /usr/local/lib/kok/kok_baglan/web/index.html ] && echo "[KOK:A16:baglan] web arayuzu var" || echo "[KOK-UYARI:A16:baglan] web arayuzu YOK"
+# Karşılama masaüstü kısayolu
+if [ -d /etc/skel/Desktop ]; then
+  cp /usr/share/applications/kok-baglan.desktop /etc/skel/Desktop/ 2>/dev/null && chmod +x /etc/skel/Desktop/kok-baglan.desktop
+fi
+exit 0
